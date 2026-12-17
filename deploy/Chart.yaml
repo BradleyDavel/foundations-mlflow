@@ -1,0 +1,10 @@
+apiVersion: v2
+name: mlflow-deploy
+description: Umbrella chart for MLflow
+type: application
+version: 0.2.0
+appVersion: "3.17.0"
+
+dependencies:
+  - name: workloads
+    version: 0.2.0

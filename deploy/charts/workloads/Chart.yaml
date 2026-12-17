@@ -1,0 +1,11 @@
+apiVersion: v2
+name: workloads
+description: MLflow workload defaults
+type: application
+version: 0.2.0
+appVersion: "3.17.0"
+
+dependencies:
+  - name: mlflow
+    version: 0.1.0
+    repository: oci://ghcr.io/mlflow/charts

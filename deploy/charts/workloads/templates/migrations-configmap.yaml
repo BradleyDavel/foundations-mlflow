@@ -1,0 +1,31 @@
+{{- $serverImage := include "mlflow.image" .Subcharts.mlflow -}}
+{{- range .Values.mlflow.extraInitContainers -}}
+  {{- if and (has .name (list "upgrade-tracking-database" "upgrade-oidc-database")) (ne .image $serverImage) -}}
+    {{- fail (printf "Set the %s image to %s to match the MLflow server" .name $serverImage) -}}
+  {{- end -}}
+{{- end -}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: mlflow-migrations
+  namespace: {{ .Release.Namespace }}
+data:
+  schema.sh: |
+    psql "host=$PGHOST port=$PGPORT dbname=$PGDATABASE user=$PGUSER sslmode=require" \
+      -v ON_ERROR_STOP=1 \
+      -c "CREATE SCHEMA IF NOT EXISTS mlflow;" \
+      -c "CREATE SCHEMA IF NOT EXISTS mlflow_auth;" \
+      -c "CREATE SCHEMA IF NOT EXISTS mlflow_oidc_auth;"
+  tracking.sh: |
+    mlflow db upgrade "${MLFLOW_BACKEND_STORE_URI}"
+  oidc.py: |
+    import os
+
+    import sqlalchemy
+    from mlflow_oidc_auth.db import utils
+
+    engine = sqlalchemy.create_engine(os.environ["OIDC_USERS_DB_URI"])
+    try:
+        utils.migrate(engine, "head")
+    finally:
+        engine.dispose()

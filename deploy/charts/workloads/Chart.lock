@@ -1,0 +1,6 @@
+dependencies:
+- name: mlflow
+  repository: oci://ghcr.io/mlflow/charts
+  version: 0.1.0
+digest: sha256:086356edb4cb245e28d9ab8ca82f813fef395cdd59ff830bde033e4fcdc53c23
+generated: "2026-07-28T19:54:33.797908+04:00"

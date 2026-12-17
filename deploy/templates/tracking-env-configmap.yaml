@@ -1,0 +1,58 @@
+{{- $config := .Values.config -}}
+{{- $issuer := required "config.oidc.issuer is required" $config.oidc.issuer | trimSuffix "/" -}}
+{{- $database := required "config.database is required" $config.database -}}
+{{- $ingress := .Values.workloads.mlflow.ingress -}}
+{{- $firstHost := first ($ingress.hosts | default list) | default dict -}}
+{{- if and $ingress.enabled (not $firstHost.host) -}}
+{{- fail "Set workloads.mlflow.ingress.hosts[0].host when ingress is enabled" -}}
+{{- end -}}
+{{- $host := required "Set config.host or workloads.mlflow.ingress.hosts[0].host for OIDC" (default $firstHost.host $config.host) -}}
+{{- $service := include "mlflow.fullname" .Subcharts.workloads.Subcharts.mlflow -}}
+{{- $qualified := printf "%s.%s" $service .Release.Namespace -}}
+{{- $defaults := dict
+  "OIDC_SCOPE" "openid,profile,email,groups"
+  "OIDC_GROUPS_ATTRIBUTE" "groups"
+  "OIDC_CODE_CHALLENGE" "S256"
+  "DEFAULT_MLFLOW_PERMISSION" "READ"
+  "AUTOMATIC_LOGIN_REDIRECT" "true"
+  "EXTEND_MLFLOW_MENU" "true"
+  "SESSION_COOKIE_SECURE" "true"
+  "SESSION_COOKIE_SAMESITE" "lax"
+  "ENABLE_API_DOCS" "false"
+  "LOG_LEVEL" "INFO"
+-}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: mlflow-tracking-env
+  namespace: {{ .Release.Namespace }}
+data:
+  TRACKING_ALLOWED_HOSTS: >-
+    {{ $host }},{{ $service }}:*,{{ $qualified }}:*,{{ $qualified }}.svc:*,{{ $qualified }}.svc.cluster.local:*,localhost:*,127.0.0.1:*,10.*,
+    {{- range $octet := untilStep 16 32 1 -}}
+    172.{{ $octet }}.*,
+    {{- end -}}
+    192.168.*
+  TRACKING_HOST: {{ $host | quote }}
+  TRACKING_SERVICE: {{ $service | quote }}
+  TRACKING_NAMESPACE: {{ .Release.Namespace | quote }}
+  MLFLOW_TRACKING_URI: {{ printf "http://localhost:%v" .Values.workloads.mlflow.server.value_options.port | quote }}
+  PGDATABASE: {{ $database | quote }}
+  MLFLOW_BACKEND_STORE_URI: "postgresql+psycopg2:///{{ $database | urlquery }}?sslmode=require&options=-c%20search_path%3Dmlflow%2Cpublic"
+  OIDC_USERS_DB_URI: "postgresql+psycopg2:///{{ $database | urlquery }}?sslmode=require&options=-c%20search_path%3Dmlflow_oidc_auth%2Cpublic"
+  AWS_REGION: {{ $config.region | quote }}
+  AWS_DEFAULT_REGION: {{ $config.region | quote }}
+  CONFIG_K8S_SECRETS_ENABLED: "true"
+  CONFIG_K8S_SECRETS_PATH: /var/run/secrets/mlflow-oidc-auth
+  OIDC_DISCOVERY_URL: {{ printf "%s/.well-known/openid-configuration" $issuer | quote }}
+  OIDC_ISSUER: {{ $issuer | quote }}
+  OIDC_CLIENT_ID: {{ required "config.oidc.clientId is required" $config.oidc.clientId | quote }}
+  OIDC_REDIRECT_URI: {{ printf "https://%s/callback" $host | quote }}
+  OIDC_AUDIENCE: {{ $config.oidc.clientId | quote }}
+  OIDC_GROUP_NAME: {{ $config.oidc.group | quote }}
+  OIDC_ADMIN_GROUP_NAME: {{ $config.oidc.adminGroup | quote }}
+  OIDC_PROVIDER_DISPLAY_NAME: {{ $config.oidc.displayName | quote }}
+  TRUSTED_PROXIES: {{ $config.trustedProxies | quote }}
+  {{- range $name, $value := mergeOverwrite $defaults $config.env }}
+  {{ $name }}: {{ $value | quote }}
+  {{- end }}

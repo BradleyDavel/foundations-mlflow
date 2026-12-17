@@ -1,0 +1,6 @@
+dependencies:
+- name: workloads
+  repository: ""
+  version: 0.2.0
+digest: sha256:9e3800fd1d04b7f30c0df6f16c73a05d21eb68708d09427d4f079e8c4d595f33
+generated: "2026-12-16T10:53:51.184285+04:00"

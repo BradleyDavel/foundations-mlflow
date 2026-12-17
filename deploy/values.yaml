@@ -1,0 +1,80 @@
+config:
+  region: us-east-1
+  database: mlflow
+
+  # Leave empty to use the first ingress host for OIDC and CORS.
+  host: ""
+  trustedProxies: "127.0.0.1"
+
+  oidc:
+    issuer: https://sso.example.com
+    clientId: mlflow
+    group: mlflow-users
+    adminGroup: mlflow-admins
+    displayName: Sign in with SSO
+
+  storeName: aws-secrets
+  storeKind: ClusterSecretStore
+
+  # Set enabled to false for each Secret you already manage.
+  secrets:
+    mlflow-oidc-credentials:
+      enabled: true
+      key: mlflow/oidc
+      properties:
+        OIDC_CLIENT_SECRET: MLFLOW_SSO_CLIENT_SECRET
+        SECRET_KEY: MLFLOW_OIDC_SESSION_SECRET
+    mlflow-db:
+      enabled: true
+      key: mlflow/database
+      properties:
+        PGHOST: hostname
+        PGPORT: port
+        PGUSER: username
+        PGPASSWORD: password
+
+  env: {}
+
+workloads:
+  mlflow:
+    fullnameOverride: mlflow
+    replicaCount: 1
+
+    resources:
+      requests:
+        cpu: 500m
+        memory: 2304Mi
+        ephemeral-storage: 128Mi
+      limits:
+        cpu: 2000m
+        memory: 3Gi
+        ephemeral-storage: 512Mi
+
+    serviceAccount:
+      create: true
+      annotations: {}
+
+    mlflow:
+      artifactsDestination: s3://example-mlflow-artifacts/artifacts
+
+    ingress:
+      enabled: false
+      className: alb
+      hosts:
+        - host: mlflow.example.com
+          paths:
+            - path: /
+              pathType: Prefix
+      annotations:
+        alb.ingress.kubernetes.io/scheme: internal
+        alb.ingress.kubernetes.io/target-type: ip
+        alb.ingress.kubernetes.io/listen-ports: '[{"HTTPS":443}]'
+        alb.ingress.kubernetes.io/ssl-redirect: "443"
+        alb.ingress.kubernetes.io/healthcheck-path: /health
+        alb.ingress.kubernetes.io/success-codes: "200"
+        alb.ingress.kubernetes.io/load-balancer-attributes: routing.http.drop_invalid_header_fields.enabled=true
+
+    garbageCollection:
+      enabled: true
+      schedule: "0 2 * * 0"
+      olderThan: "30d"

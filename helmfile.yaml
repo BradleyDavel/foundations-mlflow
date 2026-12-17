@@ -1,0 +1,10 @@
+helmDefaults:
+  wait: true
+  atomic: false
+
+releases:
+  - name: mlflow
+    namespace: mlflow
+    chart: ./deploy
+    createNamespace: true
+    skipDeps: true

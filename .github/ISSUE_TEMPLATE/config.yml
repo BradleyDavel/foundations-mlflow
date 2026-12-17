@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Configuration help
+    url: https://github.com/BradleyDavel/foundations-mlflow/discussions
+    about: Ask about MLflow configuration, artifact storage and sign-in.
+  - name: Report a vulnerability privately
+    url: https://github.com/BradleyDavel/foundations-mlflow/security/advisories/new
+    about: Send a confidential report to the maintainers.

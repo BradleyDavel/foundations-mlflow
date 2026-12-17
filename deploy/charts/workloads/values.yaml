@@ -1,0 +1,104 @@
+mlflow:
+  image:
+    repository: ghcr.io/mlflow-oidc/mlflow-tracking-server
+    tag: "3.17.0-9.0.4-20261008@sha256:a935d4101b69cdeb6152db0488a7fe59833f2f4a90426dd1701d77e83e75783a"
+    pullPolicy: IfNotPresent
+
+  mlflow:
+    backendStoreUriFrom: &trackingUri
+      configMapKeyRef:
+        name: mlflow-tracking-env
+        key: MLFLOW_BACKEND_STORE_URI
+
+  garbageCollection:
+    # The OIDC plugin expects this directory even when the job has no OIDC credentials.
+    extraVolumes:
+      - name: mlflow-oidc-config-empty
+        emptyDir: {}
+    extraVolumeMounts:
+      - name: mlflow-oidc-config-empty
+        mountPath: /var/run/secrets/mlflow-oidc-auth
+        readOnly: true
+
+  # Stop the previous server before running migrations.
+  deploymentStrategy:
+    type: Recreate
+
+  server:
+    value_options:
+      workers: 1
+      allowed_hosts: $(TRACKING_ALLOWED_HOSTS)
+      cors_allowed_origins: https://$(TRACKING_HOST)
+      app_name: oidc-auth
+    flag_options:
+      - serve_artifacts
+
+  envFrom:
+    - configMapRef:
+        name: mlflow-tracking-env
+    - &databaseCredentials
+      secretRef:
+        name: mlflow-db
+
+  extraVolumes:
+    - name: migrations
+      configMap:
+        name: mlflow-migrations
+    - name: mlflow-oidc-secrets
+      projected:
+        defaultMode: 0440
+        sources:
+          - secret:
+              name: mlflow-oidc-credentials
+              items:
+                - key: OIDC_CLIENT_SECRET
+                  path: OIDC_CLIENT_SECRET
+                - key: SECRET_KEY
+                  path: SECRET_KEY
+
+  extraVolumeMounts:
+    - name: mlflow-oidc-secrets
+      mountPath: /var/run/secrets/mlflow-oidc-auth
+      readOnly: true
+
+  # Helm replaces this entire list on override. Use [] for externally managed migrations.
+  extraInitContainers:
+    - name: init-db-schema
+      image: postgres:16-alpine
+      imagePullPolicy: IfNotPresent
+      command: ["/bin/sh", "-e", "/migrations/schema.sh"]
+      volumeMounts: &migrationMounts
+        - name: migrations
+          mountPath: /migrations
+          readOnly: true
+      envFrom: &migrationCredentials
+        - *databaseCredentials
+      env:
+        - name: PGDATABASE
+          valueFrom:
+            configMapKeyRef:
+              name: mlflow-tracking-env
+              key: PGDATABASE
+
+    - name: upgrade-tracking-database
+      image: &migrationImage ghcr.io/mlflow-oidc/mlflow-tracking-server:3.17.0-9.0.4-20261008@sha256:a935d4101b69cdeb6152db0488a7fe59833f2f4a90426dd1701d77e83e75783a
+      imagePullPolicy: IfNotPresent
+      command: ["/bin/sh", "-e", "/migrations/tracking.sh"]
+      volumeMounts: *migrationMounts
+      envFrom: *migrationCredentials
+      env:
+        - name: MLFLOW_BACKEND_STORE_URI
+          valueFrom: *trackingUri
+
+    - name: upgrade-oidc-database
+      image: *migrationImage
+      imagePullPolicy: IfNotPresent
+      command: ["python", "/migrations/oidc.py"]
+      volumeMounts: *migrationMounts
+      envFrom: *migrationCredentials
+      env:
+        - name: OIDC_USERS_DB_URI
+          valueFrom:
+            configMapKeyRef:
+              name: mlflow-tracking-env
+              key: OIDC_USERS_DB_URI
