@@ -28,18 +28,23 @@ jobs:
           for i in {1..120}; do if curl --max-time 2 -fsS "$issuer/.well-known/openid-configuration" > discovery.json; then break; fi; sleep 1; done
           test -s discovery.json; echo "Keycloak ready"
           npm install --no-audit --no-fund playwright@1.57.0
-          docker run -d --name fixture-mlflow --network host \
+          docker volume create fixture-data >/dev/null
+          docker run --rm --user 0 -v fixture-data:/fixture-data --entrypoint sh postgres:16-alpine -c 'chmod 1777 /fixture-data'
+          serve() {
+          rm -f status.json
+          docker run -d --name fixture-mlflow --network host -v fixture-data:/fixture-data \
             -e "OIDC_DISCOVERY_URL=$issuer/.well-known/openid-configuration" -e "OIDC_ISSUER=$issuer" \
             -e OIDC_CLIENT_ID=mlflow -e OIDC_AUDIENCE=mlflow -e OIDC_CLIENT_SECRET=fixture-only-client \
             -e OIDC_REDIRECT_URI=http://127.0.0.1:5510/callback -e OIDC_CODE_CHALLENGE=S256 \
             -e OIDC_SCOPE=openid -e OIDC_GROUPS_ATTRIBUTE=groups \
             -e OIDC_GROUP_NAME=mlflow -e OIDC_ADMIN_GROUP_NAME=mlflow-admin \
             -e SECRET_KEY=fixture-only-session-secret-89d5f1ed -e SESSION_COOKIE_SECURE=false \
-            -e DEFAULT_MLFLOW_PERMISSION=NO_PERMISSIONS -e OIDC_USERS_DB_URI=sqlite:////tmp/fixture-auth.db \
-            ghcr.io/mlflow-oidc/mlflow-tracking-server:3.18.2-11.8.0-20261218@sha256:af62cffd75508ad08b0dfc867808cbed191a6699db53bd777c5def7312bebad5 \
-            mlflow server --host 127.0.0.1 --port 5510 --app-name oidc-auth --allowed-hosts 127.0.0.1:5510 --backend-store-uri sqlite:////tmp/fixture-tracking.db --artifacts-destination /tmp/fixture-artifacts --serve-artifacts
+            -e DEFAULT_MLFLOW_PERMISSION=NO_PERMISSIONS -e OIDC_USERS_DB_URI=sqlite:////fixture-data/auth.db \
+            "$1" \
+            mlflow server --host 127.0.0.1 --port 5510 --app-name oidc-auth --allowed-hosts 127.0.0.1:5510 --backend-store-uri sqlite:////fixture-data/tracking.db --artifacts-destination /tmp/fixture-artifacts --serve-artifacts
           for i in {1..120}; do if curl --max-time 2 -fsS http://127.0.0.1:5510/health > status.json; then break; fi; sleep 1; done
           test -s status.json; echo "MLflow ready"
+          }
           cat > test.cjs <<'JS'
           const {chromium}=require('playwright');
           const assert=require('node:assert/strict');
@@ -72,15 +77,17 @@ jobs:
             }
             try {
               const admin=await signIn('admin'); const member=await signIn('member'); await signIn('other',false);
-              const prefix='/api/2.0/mlflow';
+              const prefix='/api/2.0/mlflow'; console.log('OIDC login fixtures passed in mode '+process.env.FIXTURE_MODE);
               const groups=prefix+'/permissions/groups/mlflow';
-              const exp=await call(admin,'POST',prefix+'/experiments/create',{name:'fixture-exp'});
-              await call(admin,'POST',groups+'/experiments/'+exp.experiment_id,{permission:'READ'},[200,201]);
+              const seed=process.env.FIXTURE_MODE==='seed';
+              const exp=seed ? await call(admin,'POST',prefix+'/experiments/create',{name:'fixture-exp'}) : (await call(admin,'GET',prefix+'/experiments/get-by-name?experiment_name=fixture-exp')).experiment;
+              if(seed) await call(admin,'POST',groups+'/experiments/'+exp.experiment_id,{permission:'READ'},[200,201]);
               const got=await call(member,'GET',prefix+'/experiments/get?experiment_id='+exp.experiment_id);
               assert.equal(got.experiment.name,'fixture-exp');
-              const normal=await call(admin,'POST',prefix+'/registered-models/create',{name:'fixture-model'});
-              await call(admin,'POST',groups+'/registered-models/fixture-model',{permission:'READ'},[200,201]);
+              if(seed) await call(admin,'POST',prefix+'/registered-models/create',{name:'fixture-model'});
+              if(seed) await call(admin,'POST',groups+'/registered-models/fixture-model',{permission:'READ'},[200,201]);
               await call(member,'GET',prefix+'/registered-models/get?name=fixture-model');
+              if(seed){console.log('Baseline login and named grant access passed');return;}
               await call(admin,'POST',prefix+'/registered-models/create',{name:'fixture-prompt',tags:[{key:'mlflow.prompt.is_prompt',value:'true'}]});
               await call(member,'GET',prefix+'/registered-models/get?name=fixture-prompt',undefined,[403,404]);
               await call(admin,'POST',groups+'/prompts/fixture-prompt',{permission:'READ'},[200,201]);
@@ -89,4 +96,8 @@ jobs:
             } finally { await browser.close(); }
           })().catch(e=>{console.error(e);process.exitCode=1;});
           JS
-          node test.cjs
+          serve ghcr.io/mlflow-oidc/mlflow-tracking-server:3.17.0-9.0.4-20261008@sha256:a935d4101b69cdeb6152db0488a7fe59833f2f4a90426dd1701d77e83e75783a
+          FIXTURE_MODE=seed node test.cjs
+          docker rm -f fixture-mlflow
+          serve ghcr.io/mlflow-oidc/mlflow-tracking-server:3.18.2-11.8.0-20261218@sha256:af62cffd75508ad08b0dfc867808cbed191a6699db53bd777c5def7312bebad5
+          FIXTURE_MODE=verify node test.cjs
