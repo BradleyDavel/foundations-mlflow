@@ -19,7 +19,7 @@ jobs:
           import json
           def user(name, groups):
               return dict(username=name,enabled=True,firstName=name,lastName="Fixture",email=name+"@example.test",emailVerified=True,credentials=[dict(type="password",value="fixture-only-password",temporary=False)],groups=groups)
-          realm=dict(realm="fixture",enabled=True,sslRequired="none",clientScopes=[dict(name="groups",protocol="openid-connect")],groups=[dict(name=x) for x in ["mlflow","mlflow-admin","outside"]],users=[user("member",["/mlflow"]),user("admin",["/mlflow","/mlflow-admin"]),user("other",["/outside"])],clients=[dict(clientId="mlflow",secret="fixture-only-client",enabled=True,publicClient=False,standardFlowEnabled=True,redirectUris=["http://127.0.0.1:5510/callback"],protocol="openid-connect",attributes={"pkce.code.challenge.method":"S256"},protocolMappers=[dict(name="fixture-group-claims",protocol="openid-connect",protocolMapper="oidc-group-membership-mapper",config={"full.path":"false","claim.name":"groups","id.token.claim":"true","access.token.claim":"true","userinfo.token.claim":"true"})])])
+          realm=dict(realm="fixture",enabled=True,sslRequired="none",clientScopes=[dict(name="groups",protocol="openid-connect")],groups=[dict(name=x) for x in ["mlflow","mlflow-admin","outside"]],users=[user("member",["/mlflow"]),user("admin",["/mlflow","/mlflow-admin"]),user("other",["/outside"])],clients=[dict(clientId="mlflow",secret="fixture-only-client",enabled=True,publicClient=False,standardFlowEnabled=True,redirectUris=["http://127.0.0.1:5510/callback"],protocol="openid-connect",attributes={"pkce.code.challenge.method":"S256"},protocolMappers=[dict(name="fixture-group-claims",protocol="openid-connect",protocolMapper="oidc-group-membership-mapper",config={"full.path":"false","claim.name":"groups","id.token.claim":"true","access.token.claim":"true","userinfo.token.claim":"true"}),dict(name="fixture-email",protocol="openid-connect",protocolMapper="oidc-usermodel-property-mapper",config={"user.attribute":"email","claim.name":"email","jsonType.label":"String","id.token.claim":"true","userinfo.token.claim":"true"}),dict(name="fixture-name",protocol="openid-connect",protocolMapper="oidc-usermodel-property-mapper",config={"user.attribute":"firstName","claim.name":"name","jsonType.label":"String","id.token.claim":"true","userinfo.token.claim":"true"})])])
           open("realm.json","w").write(json.dumps(realm))
           PY
           trap 'docker logs fixture-mlflow 2>&1 | tail -80 || :; docker logs fixture-idp 2>&1 | tail -30 || :; docker rm -f fixture-mlflow fixture-idp >/dev/null 2>&1 || :' EXIT
@@ -32,7 +32,7 @@ jobs:
             -e "OIDC_DISCOVERY_URL=$issuer/.well-known/openid-configuration" -e "OIDC_ISSUER=$issuer" \
             -e OIDC_CLIENT_ID=mlflow -e OIDC_AUDIENCE=mlflow -e OIDC_CLIENT_SECRET=fixture-only-client \
             -e OIDC_REDIRECT_URI=http://127.0.0.1:5510/callback -e OIDC_CODE_CHALLENGE=S256 \
-            -e OIDC_SCOPE=openid,profile,email,groups -e OIDC_GROUPS_ATTRIBUTE=groups \
+            -e OIDC_SCOPE=openid -e OIDC_GROUPS_ATTRIBUTE=groups \
             -e OIDC_GROUP_NAME=mlflow -e OIDC_ADMIN_GROUP_NAME=mlflow-admin \
             -e SECRET_KEY=fixture-only-session-secret-89d5f1ed -e SESSION_COOKIE_SECURE=false \
             -e DEFAULT_MLFLOW_PERMISSION=NO_PERMISSIONS -e OIDC_USERS_DB_URI=sqlite:////tmp/fixture-auth.db \
