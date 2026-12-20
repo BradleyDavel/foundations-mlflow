@@ -29,14 +29,14 @@ jobs:
           chmod 600 "$tmp/server.key"
           docker network create "$net"
           docker run -d --name "$db" --network "$net" --network-alias pg -e POSTGRES_PASSWORD=fixture-only -e POSTGRES_DB=tracking -v "$tmp:/fixture:ro" --entrypoint sh postgres:16-alpine -ec 'cp /fixture/server.crt /fixture/server.key /tmp/; chown postgres:postgres /tmp/server.crt /tmp/server.key; chmod 600 /tmp/server.key; exec docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/tmp/server.crt -c ssl_key_file=/tmp/server.key'
-          docker run -d --name "$s3" --network "$net" --network-alias s3 -e MINIO_ROOT_USER=fixture-key -e MINIO_ROOT_PASSWORD=fixture-secret minio/minio:RELEASE.2025-09-07T16-13-09Z server /data
+          docker run -d --name "$s3" --network "$net" --network-alias s3 motoserver/moto:5.1.19
           for i in {1..60}; do if docker exec "$db" pg_isready -h 127.0.0.1 -U postgres -d tracking >/dev/null 2>&1; then break; fi; sleep 1; done
           docker exec "$db" psql -v ON_ERROR_STOP=1 -U postgres -d tracking -c 'CREATE SCHEMA mlflow; CREATE SCHEMA mlflow_auth; CREATE SCHEMA mlflow_oidc_auth;'
           tracking='postgresql+psycopg2:///tracking?sslmode=require&options=-c%20search_path%3Dmlflow%2Cpublic'
           oidc='postgresql+psycopg2:///tracking?sslmode=require&options=-c%20search_path%3Dmlflow_oidc_auth%2Cpublic'
           pg=(-e PGHOST=pg -e PGPORT=5432 -e PGUSER=postgres -e PGPASSWORD=fixture-only -e PGDATABASE=tracking)
-          aws=(-e AWS_ACCESS_KEY_ID=fixture-key -e AWS_SECRET_ACCESS_KEY=fixture-secret -e AWS_DEFAULT_REGION=us-east-1 -e MLFLOW_S3_ENDPOINT_URL=http://s3:9000)
-          docker run --rm --network "$net" "${aws[@]}" --entrypoint python "$base" -c 'import boto3; c=boto3.client("s3",endpoint_url="http://s3:9000"); c.create_bucket(Bucket="mlflow-fixture")'
+          aws=(-e AWS_ACCESS_KEY_ID=fixture-key -e AWS_SECRET_ACCESS_KEY=fixture-secret -e AWS_DEFAULT_REGION=us-east-1 -e MLFLOW_S3_ENDPOINT_URL=http://s3:5000)
+          docker run --rm --network "$net" "${aws[@]}" --entrypoint python "$base" -c 'import boto3; c=boto3.client("s3",endpoint_url="http://s3:5000"); c.create_bucket(Bucket="mlflow-fixture")'
           migrate() {
             docker run --rm --network "$net" "${pg[@]}" --entrypoint mlflow "$1" db upgrade "$tracking"
             docker run --rm --network "$net" "${pg[@]}" -e OIDC_USERS_DB_URI="$oidc" --entrypoint python "$1" -c 'import os, sqlalchemy; from mlflow_oidc_auth.db import utils; engine=sqlalchemy.create_engine(os.environ["OIDC_USERS_DB_URI"]); utils.migrate(engine,"head"); engine.dispose()'
