@@ -3,7 +3,7 @@ name: workloads
 description: MLflow workload defaults
 type: application
 version: 0.2.0
-appVersion: "3.17.0"
+appVersion: "3.18.2"
 
 dependencies:
   - name: mlflow
