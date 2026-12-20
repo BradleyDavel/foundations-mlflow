@@ -40,6 +40,15 @@ helmfile --kube-context "$KUBE_CONTEXT" sync --values mlflow.local.yaml
 
 With Argo CD, set the Application source path to `deploy`, select a Git revision, and set the destination namespace to `mlflow`. Supply the same overrides through `helm.valuesObject`. Create the namespace first or enable `CreateNamespace=true`. Choose one deployment method per release.
 
+## Upgrade from MLflow 3.17 / OIDC 9
+
+Snapshot the tracking and OIDC schemas before upgrading. The chart runs both
+migrations before starting the new server. OIDC 11 manages prompt permissions
+separately from registered-model permissions. Review existing group grants and
+explicitly assign equivalent prompt permissions for anyone who previously
+relied on model-pattern grants. Check representative sign-ins and effective
+access before opening the upgraded service to users.
+
 ## Verify the installation
 
 Check that both managed ExternalSecrets are Ready and that the three init containers completed. Sign in with a mapped group, create a run, upload an artifact and download it again. The default garbage collection job runs weekly and removes eligible soft-deleted data older than 30 days.
