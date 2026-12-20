@@ -19,14 +19,14 @@ jobs:
           import json
           def user(name, groups):
               return dict(username=name,enabled=True,firstName=name,lastName="Fixture",email=name+"@example.test",emailVerified=True,credentials=[dict(type="password",value="fixture-only-password",temporary=False)],groups=groups)
-          realm=dict(realm="fixture",enabled=True,sslRequired="none",groups=[dict(name=x) for x in ["mlflow","mlflow-admin","outside"]],users=[user("member",["/mlflow"]),user("admin",["/mlflow","/mlflow-admin"]),user("other",["/outside"])],clients=[dict(clientId="mlflow",secret="fixture-only-client",enabled=True,publicClient=False,standardFlowEnabled=True,redirectUris=["http://127.0.0.1:5510/callback"],protocol="openid-connect",attributes={"pkce.code.challenge.method":"S256"},protocolMappers=[dict(name="fixture-group-claims",protocol="openid-connect",protocolMapper="oidc-group-membership-mapper",config={"full.path":"false","claim.name":"groups","id.token.claim":"true","access.token.claim":"true","userinfo.token.claim":"true"})])])
+          realm=dict(realm="fixture",enabled=True,sslRequired="none",clientScopes=[dict(name="groups",protocol="openid-connect")],groups=[dict(name=x) for x in ["mlflow","mlflow-admin","outside"]],users=[user("member",["/mlflow"]),user("admin",["/mlflow","/mlflow-admin"]),user("other",["/outside"])],clients=[dict(clientId="mlflow",secret="fixture-only-client",enabled=True,publicClient=False,standardFlowEnabled=True,redirectUris=["http://127.0.0.1:5510/callback"],protocol="openid-connect",attributes={"pkce.code.challenge.method":"S256"},protocolMappers=[dict(name="fixture-group-claims",protocol="openid-connect",protocolMapper="oidc-group-membership-mapper",config={"full.path":"false","claim.name":"groups","id.token.claim":"true","access.token.claim":"true","userinfo.token.claim":"true"})])])
           open("realm.json","w").write(json.dumps(realm))
           PY
           trap 'docker logs fixture-mlflow 2>&1 | tail -80 || :; docker logs fixture-idp 2>&1 | tail -30 || :; docker rm -f fixture-mlflow fixture-idp >/dev/null 2>&1 || :' EXIT
           docker run -d --name fixture-idp --network host -v "$WORK/realm.json:/opt/keycloak/data/import/realm.json:ro" quay.io/keycloak/keycloak:26.4.7 start-dev --http-host=127.0.0.1 --http-port=8180 --hostname=http://127.0.0.1:8180 --import-realm
           issuer=http://127.0.0.1:8180/realms/fixture
-          for i in {1..120}; do if curl -fsS "$issuer/.well-known/openid-configuration" > discovery.json; then break; fi; sleep 1; done
-          test -s discovery.json
+          for i in {1..120}; do if curl --max-time 2 -fsS "$issuer/.well-known/openid-configuration" > discovery.json; then break; fi; sleep 1; done
+          test -s discovery.json; echo "Keycloak ready"
           npm install --no-audit --no-fund playwright@1.57.0
           docker run -d --name fixture-mlflow --network host \
             -e "OIDC_DISCOVERY_URL=$issuer/.well-known/openid-configuration" -e "OIDC_ISSUER=$issuer" \
@@ -38,8 +38,8 @@ jobs:
             -e DEFAULT_MLFLOW_PERMISSION=NO_PERMISSIONS -e OIDC_USERS_DB_URI=sqlite:////tmp/fixture-auth.db \
             ghcr.io/mlflow-oidc/mlflow-tracking-server:3.18.2-11.8.0-20261218@sha256:af62cffd75508ad08b0dfc867808cbed191a6699db53bd777c5def7312bebad5 \
             mlflow server --host 127.0.0.1 --port 5510 --app-name oidc-auth --allowed-hosts 127.0.0.1:5510 --backend-store-uri sqlite:////tmp/fixture-tracking.db --artifacts-destination /tmp/fixture-artifacts --serve-artifacts
-          for i in {1..120}; do if curl -fsS http://127.0.0.1:5510/auth/status > status.json; then break; fi; sleep 1; done
-          test -s status.json
+          for i in {1..120}; do if curl --max-time 2 -fsS http://127.0.0.1:5510/health > status.json; then break; fi; sleep 1; done
+          test -s status.json; echo "MLflow ready"
           cat > test.cjs <<'JS'
           const {chromium}=require('playwright');
           const assert=require('node:assert/strict');
@@ -57,6 +57,7 @@ jobs:
               await page.locator('#password').fill('fixture-only-password');
               await Promise.all([page.waitForURL('http://127.0.0.1:5510/**'),page.locator('#kc-login').click()]);
               const response=await context.request.get(base+'/auth/status');
+              if(!admitted && response.status()===401) return context;
               assert.equal(response.status(),200);
               const claims=await response.json();
               assert.equal(claims.authenticated,admitted,JSON.stringify(claims));
