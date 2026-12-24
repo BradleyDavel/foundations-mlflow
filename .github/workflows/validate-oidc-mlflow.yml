@@ -1,4 +1,4 @@
-name: MLflow synthetic OIDC
+name: Dec 24 MLflow synthetic OIDC
 on:
   push:
     branches: [validation/mlflow-runtime-20261224]

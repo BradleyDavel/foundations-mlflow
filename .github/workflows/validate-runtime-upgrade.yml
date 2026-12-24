@@ -1,4 +1,4 @@
-name: Isolated MLflow runtime validation
+name: Dec 24 Isolated MLflow runtime validation
 on:
   push:
     branches: [validation/mlflow-runtime-20261224]
