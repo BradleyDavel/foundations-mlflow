@@ -1,0 +1,90 @@
+name: Isolated MLflow runtime validation
+on:
+  push:
+    branches: [validation/mlflow-runtime-20261224]
+permissions: {}
+jobs:
+  upgrade-smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Verify PostgreSQL upgrades and S3 artifact persistence
+        shell: bash
+        run: |
+          set -euo pipefail
+          base='ghcr.io/mlflow-oidc/mlflow-tracking-server:3.18.2-11.8.0-20261218@sha256:af62cffd75508ad08b0dfc867808cbed191a6699db53bd777c5def7312bebad5'
+          next='ghcr.io/mlflow-oidc/mlflow-tracking-server:3.19.0-11.18.0-20261223@sha256:52aeb71634c4d7440e866964fe3f381dd2f91364257b0d5434b4426d8e3d6c79'
+          net=mlflow-ci-${GITHUB_RUN_ID}; db=$net-db; app=$net-app; s3=$net-s3; tmp=$(mktemp -d)
+          cleanup() {
+            status=$?
+            if ((status)); then
+              docker logs --tail 80 "$app" 2>/dev/null || true
+              docker logs --tail 50 "$db" 2>/dev/null || true
+            fi
+            docker rm -f "$app" "$db" "$s3" >/dev/null 2>&1 || true
+            docker network rm "$net" >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+          openssl req -new -x509 -nodes -days 1 -subj /CN=pg -keyout "$tmp/server.key" -out "$tmp/server.crt"
+          chmod 600 "$tmp/server.key"
+          docker network create "$net"
+          docker run -d --name "$db" --network "$net" --network-alias pg -e POSTGRES_PASSWORD=fixture-only -e POSTGRES_DB=tracking -v "$tmp:/fixture:ro" --entrypoint sh postgres:16-alpine -ec 'cp /fixture/server.crt /fixture/server.key /tmp/; chown postgres:postgres /tmp/server.crt /tmp/server.key; chmod 600 /tmp/server.key; exec docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/tmp/server.crt -c ssl_key_file=/tmp/server.key'
+          docker run -d --name "$s3" --network "$net" --network-alias s3 motoserver/moto:5.1.19
+          for i in {1..60}; do if docker exec "$db" pg_isready -h 127.0.0.1 -U postgres -d tracking >/dev/null 2>&1; then break; fi; sleep 1; done
+          docker exec "$db" psql -v ON_ERROR_STOP=1 -U postgres -d tracking -c 'CREATE SCHEMA mlflow; CREATE SCHEMA mlflow_auth; CREATE SCHEMA mlflow_oidc_auth;'
+          tracking='postgresql+psycopg2:///tracking?sslmode=require&options=-c%20search_path%3Dmlflow%2Cpublic'
+          oidc='postgresql+psycopg2:///tracking?sslmode=require&options=-c%20search_path%3Dmlflow_oidc_auth%2Cpublic'
+          pg=(-e PGHOST=pg -e PGPORT=5432 -e PGUSER=postgres -e PGPASSWORD=fixture-only -e PGDATABASE=tracking)
+          aws=(-e AWS_ACCESS_KEY_ID=fixture-key -e AWS_SECRET_ACCESS_KEY=fixture-secret -e AWS_DEFAULT_REGION=us-east-1 -e MLFLOW_S3_ENDPOINT_URL=http://s3:5000)
+          docker run --rm --network "$net" "${aws[@]}" --entrypoint python "$base" -c 'import boto3; c=boto3.client("s3",endpoint_url="http://s3:5000"); c.create_bucket(Bucket="mlflow-fixture")'
+          migrate() {
+            docker run --rm --network "$net" "${pg[@]}" --entrypoint mlflow "$1" db upgrade "$tracking"
+            docker run --rm --network "$net" "${pg[@]}" -e OIDC_USERS_DB_URI="$oidc" --entrypoint python "$1" -c 'import os, sqlalchemy; from mlflow_oidc_auth.db import utils; engine=sqlalchemy.create_engine(os.environ["OIDC_USERS_DB_URI"]); utils.migrate(engine,"head"); engine.dispose()'
+          }
+          serve() {
+            docker run -d --name "$app" --network "$net" --network-alias tracking "${pg[@]}" "${aws[@]}" -e MLFLOW_ENABLE_PROXY_MULTIPART_UPLOAD=false -e MLFLOW_ENABLE_PROXY_MULTIPART_DOWNLOAD=false --entrypoint mlflow "$1" server --host 0.0.0.0 --port 5000 --allowed-hosts tracking,tracking:5000,127.0.0.1:5000 --backend-store-uri "$tracking" --artifacts-destination s3://mlflow-fixture/artifacts --serve-artifacts
+            for i in {1..60}; do
+              if docker exec "$app" python -c 'import urllib.request; urllib.request.urlopen("http://127.0.0.1:5000/health",timeout=2)' >/dev/null 2>&1; then return 0; fi
+              sleep 1
+            done
+            return 1
+          }
+          exercise() {
+            docker run --rm -i --network "$net" "${aws[@]}" -e MODE="$2" --entrypoint python "$1" - <<'PY'
+          import os, pathlib, tempfile, mlflow
+          from mlflow import MlflowClient
+          mlflow.set_tracking_uri("http://tracking:5000")
+          c=MlflowClient()
+          name="runtime-fixture"
+          def verify(run_id, file, text):
+              with tempfile.TemporaryDirectory() as out:
+                  assert pathlib.Path(c.download_artifacts(run_id,file,out)).read_text()==text
+          if os.environ["MODE"]=="seed":
+              exp=c.create_experiment(name)
+              with mlflow.start_run(experiment_id=exp,run_name="baseline") as r:
+                  mlflow.log_param("retained","yes")
+                  mlflow.log_text("before","fixture.txt")
+              verify(r.info.run_id,"fixture.txt","before")
+          else:
+              exp=c.get_experiment_by_name(name).experiment_id
+              old=c.search_runs([exp],filter_string="attributes.run_name = 'baseline'")
+              assert len(old)==1 and old[0].data.params["retained"]=="yes"
+              verify(old[0].info.run_id,"fixture.txt","before")
+              with mlflow.start_run(experiment_id=exp,run_name="candidate") as r:
+                  mlflow.log_text("after","new.txt")
+              verify(r.info.run_id,"new.txt","after")
+          PY
+          }
+          migrate "$base"
+          serve "$base"
+          exercise "$base" seed
+          docker exec "$db" psql -v ON_ERROR_STOP=1 -U postgres -d tracking -c 'SELECT version_num FROM mlflow_oidc_auth.alembic_version;'
+          docker rm -f "$app"
+          migrate "$next"
+          migrate "$next"
+          serve "$next"
+          exercise "$next" verify
+          docker exec "$db" psql -v ON_ERROR_STOP=1 -U postgres -d tracking -c 'SELECT version_num FROM mlflow_oidc_auth.alembic_version;'
+          docker exec "$db" psql -v ON_ERROR_STOP=1 -U postgres -d tracking -At -c 'SELECT version_num FROM mlflow_oidc_auth.alembic_version;' | grep -qx e5f6a7b8c9d1
+          docker exec "$db" psql -v ON_ERROR_STOP=1 -U postgres -d tracking -At -c "SELECT count(*) FROM information_schema.tables WHERE table_schema='mlflow_oidc_auth' AND table_name IN ('roles','role_grants','role_assignments');" | grep -qx 3
+          echo "Database migrations, named roles schema and old/new S3 artifact round trips passed."

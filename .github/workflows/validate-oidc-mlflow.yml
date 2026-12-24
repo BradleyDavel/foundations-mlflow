@@ -1,0 +1,123 @@
+name: MLflow synthetic OIDC
+on:
+  push:
+    branches: [validation/mlflow-runtime-20261224]
+    paths: [.github/workflows/validate-oidc-mlflow.yml]
+permissions:
+  contents: read
+jobs:
+  identity:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Synthetic Keycloak realm and real browser sign-in
+        shell: bash
+        run: |
+          set -euo pipefail
+          export WORK="$RUNNER_TEMP/mlflow-oidc"; mkdir -p "$WORK"; cd "$WORK"
+          python3 - <<'PY'
+          import json
+          def user(name, groups):
+              return dict(username=name,enabled=True,firstName=name,lastName="Fixture",email=name+"@example.test",emailVerified=True,credentials=[dict(type="password",value="fixture-only-password",temporary=False)],groups=groups)
+          realm=dict(realm="fixture",enabled=True,sslRequired="none",clientScopes=[dict(name="groups",protocol="openid-connect")],groups=[dict(name=x) for x in ["mlflow","mlflow-admin","outside"]],users=[user("member",["/mlflow"]),user("admin",["/mlflow","/mlflow-admin"]),user("other",["/outside"])],clients=[dict(clientId="mlflow",secret="fixture-only-client",enabled=True,publicClient=False,standardFlowEnabled=True,redirectUris=["http://127.0.0.1:5510/callback"],protocol="openid-connect",attributes={"pkce.code.challenge.method":"S256"},protocolMappers=[dict(name="fixture-group-claims",protocol="openid-connect",protocolMapper="oidc-group-membership-mapper",config={"full.path":"false","claim.name":"groups","id.token.claim":"true","access.token.claim":"true","userinfo.token.claim":"true"}),dict(name="fixture-email",protocol="openid-connect",protocolMapper="oidc-usermodel-property-mapper",config={"user.attribute":"email","claim.name":"email","jsonType.label":"String","id.token.claim":"true","userinfo.token.claim":"true"}),dict(name="fixture-name",protocol="openid-connect",protocolMapper="oidc-usermodel-property-mapper",config={"user.attribute":"firstName","claim.name":"name","jsonType.label":"String","id.token.claim":"true","userinfo.token.claim":"true"})])])
+          open("realm.json","w").write(json.dumps(realm))
+          PY
+          trap 'docker logs fixture-mlflow 2>&1 | tail -80 || :; docker logs fixture-idp 2>&1 | tail -30 || :; docker rm -f fixture-mlflow fixture-idp >/dev/null 2>&1 || :' EXIT
+          docker run -d --name fixture-idp --network host -v "$WORK/realm.json:/opt/keycloak/data/import/realm.json:ro" quay.io/keycloak/keycloak:26.4.7 start-dev --http-host=127.0.0.1 --http-port=8180 --hostname=http://127.0.0.1:8180 --import-realm
+          issuer=http://127.0.0.1:8180/realms/fixture
+          for i in {1..120}; do if curl --max-time 2 -fsS "$issuer/.well-known/openid-configuration" > discovery.json; then break; fi; sleep 1; done
+          test -s discovery.json; echo "Keycloak ready"
+          npm install --no-audit --no-fund playwright@1.57.0
+          docker volume create fixture-data >/dev/null
+          docker run --rm --user 0 -v fixture-data:/fixture-data --entrypoint sh postgres:16-alpine -c 'chmod 1777 /fixture-data'
+          serve() {
+          rm -f status.json
+          docker run -d --name fixture-mlflow --network host -v fixture-data:/fixture-data \
+            -e "OIDC_DISCOVERY_URL=$issuer/.well-known/openid-configuration" -e "OIDC_ISSUER=$issuer" \
+            -e OIDC_CLIENT_ID=mlflow -e OIDC_AUDIENCE=mlflow -e OIDC_CLIENT_SECRET=fixture-only-client \
+            -e OIDC_REDIRECT_URI=http://127.0.0.1:5510/callback -e OIDC_CODE_CHALLENGE=S256 \
+            -e OIDC_SCOPE=openid -e OIDC_GROUPS_ATTRIBUTE=groups \
+            -e OIDC_GROUP_NAME=mlflow -e OIDC_ADMIN_GROUP_NAME=mlflow-admin \
+            -e SECRET_KEY=fixture-only-session-secret-89d5f1ed -e SESSION_COOKIE_SECURE=false \
+            -e DEFAULT_MLFLOW_PERMISSION=NO_PERMISSIONS -e OIDC_USERS_DB_URI=sqlite:////fixture-data/auth.db \
+            "$1" \
+            mlflow server --host 127.0.0.1 --port 5510 --app-name oidc-auth --allowed-hosts 127.0.0.1:5510 --backend-store-uri sqlite:////fixture-data/tracking.db --artifacts-destination /tmp/fixture-artifacts --serve-artifacts
+          for i in {1..120}; do if curl --max-time 2 -fsS http://127.0.0.1:5510/health > status.json; then break; fi; sleep 1; done
+          test -s status.json; echo "MLflow ready"
+          }
+          cat > test.cjs <<'JS'
+          const {chromium}=require('playwright');
+          const assert=require('node:assert/strict');
+          const base='http://127.0.0.1:5510';
+          (async()=>{
+            const browser=await chromium.launch({channel:'chrome',headless:true,args:['--no-sandbox']});
+            async function signIn(user, admitted=true) {
+              const context=await browser.newContext();
+              const page=await context.newPage();
+              await page.goto(base+'/login');
+              const authorization=new URL(page.url());
+              assert.equal(authorization.searchParams.get('code_challenge_method'),'S256');
+              assert.ok(authorization.searchParams.get('state')); assert.ok(authorization.searchParams.get('nonce'));
+              await page.locator('#username').fill(user);
+              await page.locator('#password').fill('fixture-only-password');
+              await Promise.all([page.waitForURL('http://127.0.0.1:5510/**'),page.locator('#kc-login').click()]);
+              const response=await context.request.get(base+'/auth/status');
+              if(!admitted && response.status()===401) return context;
+              assert.equal(response.status(),200);
+              const claims=await response.json();
+              assert.equal(claims.authenticated,admitted,JSON.stringify(claims));
+              if(admitted) assert.equal(claims.username,user+'@example.test');
+              return context;
+            }
+            async function call(ctx,method,path,data,allowed=[200]) {
+              const r=await ctx.request.fetch(base+path,{method,data,maxRedirects:0});
+              const body=await r.text();
+              assert.ok(allowed.includes(r.status()),method+' '+path+' status='+r.status()+' body='+body.slice(0,400));
+              try {return JSON.parse(body);} catch {return body;}
+            }
+            try {
+              const admin=await signIn('admin'); const member=await signIn('member'); await signIn('other',false);
+              const prefix='/api/2.0/mlflow'; console.log('OIDC login fixtures passed in mode '+process.env.FIXTURE_MODE);
+              const groups=prefix+'/permissions/groups/mlflow';
+              const seed=process.env.FIXTURE_MODE==='seed';
+              const exp=seed ? await call(admin,'POST',prefix+'/experiments/create',{name:'fixture-exp'}) : (await call(admin,'GET',prefix+'/experiments/get-by-name?experiment_name=fixture-exp')).experiment;
+              if(seed) await call(admin,'POST',groups+'/experiments/'+exp.experiment_id,{permission:'READ'},[200,201]);
+              const got=await call(member,'GET',prefix+'/experiments/get?experiment_id='+exp.experiment_id);
+              assert.equal(got.experiment.name,'fixture-exp');
+              if(seed) await call(admin,'POST',prefix+'/registered-models/create',{name:'fixture-model'});
+              if(seed) await call(admin,'POST',groups+'/registered-models/fixture-model',{permission:'READ'},[200,201]);
+              await call(member,'GET',prefix+'/registered-models/get?name=fixture-model');
+              if(seed){console.log('Baseline login and named grant access passed');return;}
+              await call(admin,'POST',prefix+'/registered-models/create',{name:'fixture-prompt',tags:[{key:'mlflow.prompt.is_prompt',value:'true'}]});
+              await call(member,'GET',prefix+'/registered-models/get?name=fixture-prompt',undefined,[403,404]);
+              await call(admin,'POST',groups+'/prompts/fixture-prompt',{permission:'READ'},[200,201]);
+              await call(member,'GET',prefix+'/registered-models/get?name=fixture-prompt');
+              const roles='/api/3.0/mlflow/permissions/roles';
+              await call(member,'GET',roles,undefined,[403]);
+              const restricted=await call(admin,'POST',prefix+'/experiments/create',{name:'role-fixture-only'});
+              await call(member,'GET',prefix+'/experiments/get?experiment_id='+restricted.experiment_id,undefined,[403,404]);
+              const role=await call(admin,'POST',roles,{name:'fixture-reader',workspace:'*'},[201]);
+              await call(admin,'POST',roles+'/'+role.id+'/grants',{resource_type:'experiment',regex:'^role-fixture-only('PASS: real S256 OIDC admin/member login; outsider denied; experiment, model and separate prompt group grants');
+            } finally { await browser.close(); }
+          })().catch(e=>{console.error(e);process.exitCode=1;});
+          JS
+          serve ghcr.io/mlflow-oidc/mlflow-tracking-server:3.18.2-11.8.0-20261218@sha256:af62cffd75508ad08b0dfc867808cbed191a6699db53bd777c5def7312bebad5
+          FIXTURE_MODE=seed node test.cjs
+          docker rm -f fixture-mlflow
+          serve ghcr.io/mlflow-oidc/mlflow-tracking-server:3.19.0-11.18.0-20261223@sha256:52aeb71634c4d7440e866964fe3f381dd2f91364257b0d5434b4426d8e3d6c79
+          FIXTURE_MODE=verify node test.cjs
+          docker exec fixture-mlflow python -c 'from types import SimpleNamespace; from mlflow_oidc_auth.artifact_locations import is_ambiguous, PROXY_ROUTE; from mlflow_oidc_auth.validators._trace_storage import stored_in_own_folder, ARTIFACT_LOCATION, names_storage_tag; assert not is_ambiguous("s3://fixture/path"); assert is_ambiguous("http://fixture"+PROXY_ROUTE+"1"+PROXY_ROUTE); assert stored_in_own_folder(SimpleNamespace(tags={ARTIFACT_LOCATION:"mlflow-artifacts:/2/traces/tr-b/artifacts"}),"tr-b"); assert not stored_in_own_folder(SimpleNamespace(tags={ARTIFACT_LOCATION:"mlflow-artifacts:/1/traces/tr-a/artifacts"}),"tr-b"); assert names_storage_tag(ARTIFACT_LOCATION); print("Runtime artifact/trace location guards passed")'
+,priority:10,permission:'READ'},[201]);
+              await call(admin,'POST',roles+'/'+role.id+'/holders',{group_name:'mlflow'},[201]);
+              await call(member,'GET',prefix+'/experiments/get?experiment_id='+restricted.experiment_id);
+              await call(admin,'DELETE',roles+'/'+role.id+'/holders?group_name=mlflow');
+              await call(member,'GET',prefix+'/experiments/get?experiment_id='+restricted.experiment_id,undefined,[403,404]);
+              console.log('PASS: real S256 OIDC admin/member login; outsider denied; experiment, model and separate prompt group grants');
+            } finally { await browser.close(); }
+          })().catch(e=>{console.error(e);process.exitCode=1;});
+          JS
+          serve ghcr.io/mlflow-oidc/mlflow-tracking-server:3.18.2-11.8.0-20261218@sha256:af62cffd75508ad08b0dfc867808cbed191a6699db53bd777c5def7312bebad5
+          FIXTURE_MODE=seed node test.cjs
+          docker rm -f fixture-mlflow
+          serve ghcr.io/mlflow-oidc/mlflow-tracking-server:3.19.0-11.18.0-20261223@sha256:52aeb71634c4d7440e866964fe3f381dd2f91364257b0d5434b4426d8e3d6c79
+          FIXTURE_MODE=verify node test.cjs
