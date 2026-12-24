@@ -1,4 +1,4 @@
-name: Dec 24 MLflow synthetic OIDC
+name: MLflow synthetic OIDC
 on:
   push:
     branches: [validation/mlflow-runtime-20261224]
@@ -97,20 +97,10 @@ jobs:
               const restricted=await call(admin,'POST',prefix+'/experiments/create',{name:'role-fixture-only'});
               await call(member,'GET',prefix+'/experiments/get?experiment_id='+restricted.experiment_id,undefined,[403,404]);
               const role=await call(admin,'POST',roles,{name:'fixture-reader',workspace:'*'},[201]);
-              await call(admin,'POST',roles+'/'+role.id+'/grants',{resource_type:'experiment',regex:'^role-fixture-only('PASS: real S256 OIDC admin/member login; outsider denied; experiment, model and separate prompt group grants');
-            } finally { await browser.close(); }
-          })().catch(e=>{console.error(e);process.exitCode=1;});
-          JS
-          serve ghcr.io/mlflow-oidc/mlflow-tracking-server:3.18.2-11.8.0-20261218@sha256:af62cffd75508ad08b0dfc867808cbed191a6699db53bd777c5def7312bebad5
-          FIXTURE_MODE=seed node test.cjs
-          docker rm -f fixture-mlflow
-          serve ghcr.io/mlflow-oidc/mlflow-tracking-server:3.19.0-11.18.0-20261223@sha256:52aeb71634c4d7440e866964fe3f381dd2f91364257b0d5434b4426d8e3d6c79
-          FIXTURE_MODE=verify node test.cjs
-          docker exec fixture-mlflow python -c 'from types import SimpleNamespace; from mlflow_oidc_auth.artifact_locations import is_ambiguous, PROXY_ROUTE; from mlflow_oidc_auth.validators._trace_storage import stored_in_own_folder, ARTIFACT_LOCATION, names_storage_tag; assert not is_ambiguous("s3://fixture/path"); assert is_ambiguous("http://fixture"+PROXY_ROUTE+"1"+PROXY_ROUTE); assert stored_in_own_folder(SimpleNamespace(tags={ARTIFACT_LOCATION:"mlflow-artifacts:/2/traces/tr-b/artifacts"}),"tr-b"); assert not stored_in_own_folder(SimpleNamespace(tags={ARTIFACT_LOCATION:"mlflow-artifacts:/1/traces/tr-a/artifacts"}),"tr-b"); assert names_storage_tag(ARTIFACT_LOCATION); print("Runtime artifact/trace location guards passed")'
-,priority:10,permission:'READ'},[201]);
-              await call(admin,'POST',roles+'/'+role.id+'/holders',{group_name:'mlflow'},[201]);
+              await call(admin,'POST',roles+'/'+role.id+'/grants',{resource_type:'experiment',regex:'^role-fixture-only$',priority:10,permission:'READ'},[200,201]);
+              await call(admin,'POST',roles+'/'+role.id+'/holders',{group_name:'mlflow'},[200,201]);
               await call(member,'GET',prefix+'/experiments/get?experiment_id='+restricted.experiment_id);
-              await call(admin,'DELETE',roles+'/'+role.id+'/holders?group_name=mlflow');
+              await call(admin,'DELETE',roles+'/'+role.id+'/holders?group_name=mlflow',undefined,[200,204]);
               await call(member,'GET',prefix+'/experiments/get?experiment_id='+restricted.experiment_id,undefined,[403,404]);
               console.log('PASS: real S256 OIDC admin/member login; outsider denied; experiment, model and separate prompt group grants');
             } finally { await browser.close(); }
@@ -121,3 +111,4 @@ jobs:
           docker rm -f fixture-mlflow
           serve ghcr.io/mlflow-oidc/mlflow-tracking-server:3.19.0-11.18.0-20261223@sha256:52aeb71634c4d7440e866964fe3f381dd2f91364257b0d5434b4426d8e3d6c79
           FIXTURE_MODE=verify node test.cjs
+          docker exec fixture-mlflow python -c 'from types import SimpleNamespace; from mlflow_oidc_auth.artifact_locations import is_ambiguous, PROXY_ROUTE; from mlflow_oidc_auth.validators._trace_storage import stored_in_own_folder, ARTIFACT_LOCATION, names_storage_tag; assert not is_ambiguous("s3://fixture/path"); assert is_ambiguous("http://fixture"+PROXY_ROUTE+"1"+PROXY_ROUTE); assert stored_in_own_folder(SimpleNamespace(tags={ARTIFACT_LOCATION:"mlflow-artifacts:/2/traces/tr-b/artifacts"}),"tr-b"); assert not stored_in_own_folder(SimpleNamespace(tags={ARTIFACT_LOCATION:"mlflow-artifacts:/1/traces/tr-a/artifacts"}),"tr-b"); assert names_storage_tag(ARTIFACT_LOCATION); print("Runtime artifact/trace location guards passed")'
