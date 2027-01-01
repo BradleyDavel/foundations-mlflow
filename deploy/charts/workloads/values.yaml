@@ -1,7 +1,7 @@
 mlflow:
   image:
     repository: ghcr.io/mlflow-oidc/mlflow-tracking-server
-    tag: "3.19.0-11.18.0-20261223@sha256:52aeb71634c4d7440e866964fe3f381dd2f91364257b0d5434b4426d8e3d6c79"
+    tag: "3.19.0-11.18.1-20261229@sha256:816a18537fb895762495d92a89a26e01cb993857a5f3f1d3380001e4d605ee24"
     pullPolicy: IfNotPresent
 
   mlflow:
@@ -81,7 +81,7 @@ mlflow:
               key: PGDATABASE
 
     - name: upgrade-tracking-database
-      image: &migrationImage ghcr.io/mlflow-oidc/mlflow-tracking-server:3.19.0-11.18.0-20261223@sha256:52aeb71634c4d7440e866964fe3f381dd2f91364257b0d5434b4426d8e3d6c79
+      image: &migrationImage ghcr.io/mlflow-oidc/mlflow-tracking-server:3.19.0-11.18.1-20261229@sha256:816a18537fb895762495d92a89a26e01cb993857a5f3f1d3380001e4d605ee24
       imagePullPolicy: IfNotPresent
       command: ["/bin/sh", "-e", "/migrations/tracking.sh"]
       volumeMounts: *migrationMounts
